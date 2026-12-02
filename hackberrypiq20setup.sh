@@ -1564,6 +1564,8 @@ configure_governor_watch() {
 
     if $ok; then
         systemctl daemon-reload || true
+        # an earlier version was wanted by multi-user.target, which made an ordering loop
+        systemctl disable hackberry-governor.service >/dev/null 2>&1 || true
         systemctl enable --now hackberry-governor.service \
             || { print_warning "Failed to enable hackberry-governor.service"; ok=false; }
     fi

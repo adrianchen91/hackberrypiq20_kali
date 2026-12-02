@@ -1,6 +1,10 @@
 [Unit]
 Description=Choose the CPU governor from lock state, power source and Plasma power profile
 Documentation=file:///usr/local/sbin/hackberry-governor
+# cpufreq-tune.service runs after multi-user.target, and a target waits for every unit it
+# pulls in, so this unit must not be wanted by multi-user.target (that makes an ordering
+# loop and systemd drops the start job). It is wanted by cpufreq-tune.service instead and
+# starts after it, so the boot default is set first and then overridden by the rules.
 After=cpufreq-tune.service
 
 [Service]
@@ -12,4 +16,4 @@ Restart=on-failure
 Nice=10
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=cpufreq-tune.service

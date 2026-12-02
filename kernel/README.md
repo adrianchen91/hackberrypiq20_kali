@@ -108,31 +108,53 @@ How it stays safe:
 
 ## Known not working
 
-- **Suspend to RAM (7.3.6, rpi-7.3.y 99dc5c58): the firmware does not resume into the
-  kernel.** Found with `pstore.sh` (log kept in RAM across the reset) and
-  `suspend-bisect.sh` on a `build.sh --debug-patches` kernel (patch 0004 restarts the
+- **Suspend to RAM (7.3.6): not working yet, and the earlier "the firmware does not
+  resume" conclusion below is not established.** The bootloader advertises suspend
+  (`/proc/device-tree/chosen/bootloader/suspend-to-ram` is 1) and Raspberry Pi is landing
+  suspend support in rpi-7.3.y. Found with `pstore.sh` (log kept in RAM across the reset)
+  and `suspend-bisect.sh` on a `build.sh --debug-patches` kernel (patch 0004 restarts the
   machine right before the Nth suspend or resume callback):
-  - Stock tip: every suspend aborts in `brcmstb_gpio_suspend_noirq` (`error -16`, GIO_AON
-    has no parent IRQ); `patches/0002` fixes that.
-  - `bcm2712_iommu_suspend` writes a register on IOMMU4 (HVS) that hangs the machine;
-    `patches/0003` removes the write.
-  - The `pm_test` `platform` level then suspends fully and hangs on resume, in
-    `bcm2835_mbox_resume_noirq` (`107c013880.mailbox`, one `writel` to `MAIL0_CNF`) right after
-    the `soc` bus resumes. Skipping that write (test only, `debug-patches/0005`) lets all
-    five pm_test levels finish. Do not ship it: on a real power-down the register is reset
-    and the firmware mailbox stops answering without the write.
+  - Every suspend aborted in `brcmstb_gpio_suspend_noirq` (`error -16`, GIO_AON has no
+    parent IRQ). Fixed upstream by 8e40aa2997 (2026-11-25), which matches the patch we had
+    carried, so that patch is gone and the pin is 85ff281d.
+  - The `pm_test` `platform` level hung on resume in `bcm2835_mbox_resume_noirq`
+    (`107c013880.mailbox`). The cause was not a stalled register: the resume handler reads
+    `dev_get_drvdata()`, and probe never called `platform_set_drvdata()`, so it
+    dereferenced NULL. Fixed upstream by aa0b80381a (2026-11-25). Our first notes called it a
+    bus stall and our guarded-write patch also dereferenced the NULL pointer, which is why
+    it still froze; both were wrong, and that patch is gone.
+  - `bcm2712_iommu_suspend` writes a register on IOMMU4 (HVS) that hung the machine;
+    `patches/0003` removes the write (resume rebuilds the whole IOMMU state anyway). Its
+    probe does set the driver data, so this one may be a real stall; the cause is unknown.
+  - Result on the 85ff281d pin with `patches/0003` (2026-11-27): the `pm_test` `platform`
+    level passes (devices suspend and resume, all four CPUs stay online, no warnings in
+    dmesg). The `processors` and `core` levels still take the non-boot CPUs offline and hit
+    the hotplug failure below. A real suspend has not been retried since the mailbox fix.
   - CPU hotplug is broken on this board: `echo 0 > cpuN/online` works, `echo 1` fails with
     `CPU3: failed to come online` / `failed in unknown state : 0x0` and `Input/output
     error`, on both 6.18 and 7.3. Suspend takes the non-boot CPUs offline, so on four cores
     the `processors` level leaves the machine on one core and `rtcwake` fails with a write
     error. `test-suspend.sh` now fails a level when the online CPU list changes.
-  - Booted with `maxcpus=1`, a real suspend runs every callback and the syscore steps and
-    ends at `Calling cpu_pm_suspend` in the pstore log. The final PSCI `SYSTEM_SUSPEND` call
-    never returns; the board powers down and 19 s later cold-boots, about when the RTC alarm
-    was set for. So the firmware treats suspend as a power-off with a timed wake, not as a
-    state-retaining suspend. This is inferred from the pstore log and the cold boot; it was
-    not confirmed from the firmware side.
-  Do not run `test-suspend.sh --real`: it powers the board off.
+  - Booted with `maxcpus=1` (so no CPU has to be onlined), with the hardware watchdog proven
+    inactive (`/sys/class/watchdog/watchdog0/state`), a real suspend runs every callback and
+    the syscore steps, and the pstore log ends at `Calling cpu_pm_suspend`. The final PSCI
+    `SYSTEM_SUSPEND` call never returns, and the board cold-boots about 15 s later whatever
+    the RTC alarm is: 20 s alarm, boot after 19 s; 30 s alarm, about 15 s; 90 s alarm, about
+    14 s (2026-11-27). So it is neither an RTC wake nor the systemd watchdog. Something
+    resets the board a fixed time after the call: the firmware or the bootloader (version
+    fed420a1, 2026-11-16, advertises `suspend-to-ram` = 1). What is not known is why, and
+    whether a different bootloader or firmware setting makes it resume.
+  - Hotplug re-online tests (2026-11-28, `kernel/hotplug-test.sh`): the failure is the same
+    with `kvm-arm.mode=none` (no KVM, so not the EL2 hypervisor) and with `pcie_aspm=off`.
+    `CONFIG_SMP`, `HOTPLUG_CPU` and `HOTPLUG_CORE_SYNC_DEAD` are on, and offlining works
+    (`psci: CPU1 killed`). PSCI `CPU_ON` returns success, but the core never reaches kernel
+    code (no "Detected PIPT I-cache on CPU1"). The bootloader is already the newest build
+    (2026-11-16). Debug patch `0005-arm64-secondary-entry-boot-markers.patch` writes markers
+    from `secondary_entry` to show whether the firmware jumps into the kernel at all.
+  - Bootloader EEPROM settings on the test board were `WAKE_ON_GPIO=0`, `POWER_OFF_ON_HALT=1`;
+    `kernel/eeprom-wake-gpio.sh` stages `WAKE_ON_GPIO=1` on the same bootloader build.
+  Do not run `test-suspend.sh --real` without `kernel/real-suspend.sh`' preparation: the board
+  resets and loses unsaved work.
   **It also happens on its own.** 7.3 offers `mem` in `/sys/power/state` (6.12 and 6.18 do
   not), so `logind` reports `CanSuspend=yes` and KDE PowerDevil suspends the idle desktop:
   on 2026-11-26 the log ends at `systemd-sleep: Performing sleep operation 'suspend'` at

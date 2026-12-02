@@ -1,0 +1,51 @@
+From: hackberrypiq20_kali
+Subject: DEBUG: markers in secondary_entry to see how far a re-onlined CPU gets
+
+Debug aid for the CM5 CPU_OFF -> CPU_ON failure ("CPUn: failed in unknown state : 0x0").
+secondary_entry writes 0x5a11 to __early_cpu_boot_status as its first action and 0x5a12
+after init_kernel_el returns; __cpu_up clears the variable before each CPU_ON. After a
+failed re-online the "unknown state" line then shows which marker, if any, was reached:
+  0x0     the firmware never jumped to secondary_entry
+  0x5a11  entered, but init_kernel_el hung
+  0x5a12  past init_kernel_el, hung later (secondary_startup, __cpu_setup, MMU enable)
+Not for release builds (build.sh --debug-patches).
+
+---
+diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
+index 87a822e5c4..13df151579 100644
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -353,8 +353,18 @@ SYM_FUNC_END(secondary_holding_pen)
+ 	 * be used where CPUs are brought online dynamically by the kernel.
+ 	 */
+ SYM_FUNC_START(secondary_entry)
++	mov	x9, #0x5a11			// DEBUG: marker 1, entered the kernel
++	adr_l	x10, __early_cpu_boot_status
++	str	x9, [x10]
++	dmb	sy
++	dc	ivac, x10
+ 	mov	x0, xzr
+ 	bl	init_kernel_el			// w0=cpu_boot_mode
++	mov	x9, #0x5a12			// DEBUG: marker 2, init_kernel_el returned
++	adr_l	x10, __early_cpu_boot_status
++	str	x9, [x10]
++	dmb	sy
++	dc	ivac, x10
+ 	b	secondary_startup
+ SYM_FUNC_END(secondary_entry)
+ 
+diff --git a/arch/arm64/kernel/smp.c b/arch/arm64/kernel/smp.c
+index a61dc3016a..233b9cda0b 100644
+--- a/arch/arm64/kernel/smp.c
++++ b/arch/arm64/kernel/smp.c
+@@ -121,6 +121,10 @@ int __cpu_up(unsigned int cpu, struct task_struct *idle)
+ 	 */
+ 	secondary_data.task = idle;
+ 	update_cpu_boot_status(CPU_MMU_OFF);
++	/* DEBUG: clear the marker the secondary writes from secondary_entry */
++	WRITE_ONCE(__early_cpu_boot_status, 0);
++	dcache_clean_poc((unsigned long)&__early_cpu_boot_status,
++			 (unsigned long)&__early_cpu_boot_status + sizeof(long));
+ 
+ 	/* Now bring the CPU into our world */
+ 	ret = boot_secondary(cpu, idle);
