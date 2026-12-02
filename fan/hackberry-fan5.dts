@@ -1,0 +1,45 @@
+/*
+ * hackberry-fan5: a fifth fan level for the Pi 5 / CM5 PWM fan.
+ *
+ * The stock device tree has four temperature trips (cpu_tepid, cpu_warm, cpu_hot,
+ * cpu_vhot) and so four fan_tempN dtparams. This adds a fifth trip above them and a
+ * sixth cooling state, so the fan has off plus five speeds.
+ *
+ * cooling-levels must repeat the speeds that the fan_temp0..3_speed dtparams set for
+ * levels 1-4, because this overlay replaces the whole property. The @...@ tokens are
+ * filled in by fan/install.sh, which writes the dtparams and this overlay from the same
+ * numbers. Edit the numbers there. This file does not compile until they are filled in.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2712";
+
+	fragment@0 {
+		target = <&fan>;
+		__overlay__ {
+			/* off, level 1..5 (PWM 0-255) */
+			cooling-levels = <0 @S1@ @S2@ @S3@ @S4@ @S5@>;
+		};
+	};
+
+	fragment@1 {
+		target = <&cpu_thermal>;
+		__overlay__ {
+			trips {
+				cpu_xhot: cpu-xhot {
+					temperature = <@T5@>;
+					hysteresis = <@H5@>;
+					type = "active";
+				};
+			};
+			cooling-maps {
+				xhot {
+					trip = <&cpu_xhot>;
+					cooling-device = <&fan 5 5>;
+				};
+			};
+		};
+	};
+};
